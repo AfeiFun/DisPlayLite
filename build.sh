@@ -30,6 +30,7 @@ if [ "$IDENTITY" = "-" ]; then
 else
   echo "==> 签名"
 fi
-codesign --force --sign "$IDENTITY" "$APP"
+# 应用持有辅助功能和录音权限，开启 Hardened Runtime 防止其他程序注入代码借用这些权限。
+codesign --force --options runtime --sign "$IDENTITY" "$APP"
 
 echo "==> 完成: $APP"
