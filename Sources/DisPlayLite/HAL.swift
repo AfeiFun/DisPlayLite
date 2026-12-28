@@ -1,0 +1,95 @@
+import AudioToolbox
+import CoreAudio
+import Foundation
+
+/// Core Audio 属性读写的薄封装。
+enum HAL {
+    static let system = AudioObjectID(kAudioObjectSystemObject)
+
+    static func address(
+        _ selector: AudioObjectPropertySelector,
+        _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    static func get<T>(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, _ initial: T) -> T? {
+        var addr = addr
+        var value = initial
+        var size = UInt32(MemoryLayout<T>.size)
+        let status = withUnsafeMutablePointer(to: &value) {
+            AudioObjectGetPropertyData(id, &addr, 0, nil, &size, $0)
+        }
+        return status == noErr ? value : nil
+    }
+
+    static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+        var addr = address(selector)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr else { return nil }
+        return value?.takeRetainedValue() as String?
+    }
+
+    static func objects(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
+        var addr = address(selector)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var list = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &list) == noErr else { return [] }
+        return Array(list.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+    }
+
+    @discardableResult
+    static func set<T: BitwiseCopyable>(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, _ value: T) -> Bool {
+        var addr = addr
+        var value = value
+        return AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
+    }
+
+    static func isSettable(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress) -> Bool {
+        var addr = addr
+        var settable: DarwinBoolean = false
+        return AudioObjectHasProperty(id, &addr)
+            && AudioObjectIsPropertySettable(id, &addr, &settable) == noErr
+            && settable.boolValue
+    }
+
+    static var defaultOutput: AudioObjectID? {
+        let id = get(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioObjectID(0))
+        return id == 0 ? nil : id
+    }
+
+    /// 当前进程在 Core Audio 里的对象，tap 必须排除它，否则会截住自己的输出。
+    static var ownProcess: AudioObjectID? {
+        var addr = address(kAudioHardwarePropertyTranslatePIDToProcessObject)
+        var pid = getpid()
+        var object = AudioObjectID(0)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            system, &addr, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &object)
+        return status == noErr && object != 0 ? object : nil
+    }
+
+    static let volume = address(
+        kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput)
+    static let mute = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
+}
+
+/// 属性监听，释放时自动注销。
+final class HALListener {
+    private let id: AudioObjectID
+    private var addr: AudioObjectPropertyAddress
+    private let queue: DispatchQueue
+    private let block: AudioObjectPropertyListenerBlock
+
+    init(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, on queue: DispatchQueue, _ handler: @escaping () -> Void) {
+        self.id = id
+        self.addr = addr
+        self.queue = queue
+        block = { _, _ in handler() }
+        AudioObjectAddPropertyListenerBlock(id, &self.addr, queue, block)
+    }
+
+    deinit { AudioObjectRemovePropertyListenerBlock(id, &addr, queue, block) }
+}

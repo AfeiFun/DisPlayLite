@@ -1,0 +1,156 @@
+import AppKit
+import ServiceManagement
+
+/// 汇总音量、亮度和权限状态，供菜单界面使用。只在主线程访问。
+final class AppModel: ObservableObject {
+    static let shared = AppModel()
+
+    @Published private(set) var audio = AudioState()
+    @Published private(set) var displays: [ExternalDisplay] = []
+    @Published private(set) var keysEnabled = false
+    @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    private let audioController = AudioController()
+    private let brightnessController = BrightnessController()
+    private let keys = MediaKeys()
+    private let hud = HUD()
+    private var trustTimer: Timer?
+    private static let step: Float = 1.0 / 16
+
+    func start() {
+        audioController.onChange = { [weak self] in self?.audio = $0 }
+        brightnessController.onChange = { [weak self] in self?.displays = $0 }
+        keys.handler = { [weak self] in self?.handle($0, isDown: $1, isRepeat: $2, fine: $3) ?? false }
+
+        audioController.start()
+        brightnessController.scan()
+        if AudioCapturePermission.status == .undetermined { audioController.requestPermission { _ in } }
+
+        if !MediaKeys.isTrusted { MediaKeys.promptForTrust() }
+        enableKeysWhenTrusted()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.brightnessController.scan(after: 2) }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.brightnessController.scan(after: 3)
+            self?.audioController.reloadAfterWake()
+        }
+    }
+
+    func stop() { audioController.shutdown() }
+
+    /// 打开菜单时重新读取，跟上用显示器自带按键做的调整。
+    func menuOpened() {
+        brightnessController.scan()
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    // MARK: 调节
+
+    func setVolume(_ value: Float) {
+        audio.volume = min(max(value, 0), 1)
+        if audio.volume > 0 { audio.muted = false }
+        audioController.setVolume(audio.volume)
+    }
+
+    func toggleMute() {
+        audio.muted.toggle()
+        audioController.setMuted(audio.muted)
+    }
+
+    func setBrightness(_ value: Float, for id: CGDirectDisplayID) {
+        guard let index = displays.firstIndex(where: { $0.id == id }) else { return }
+        displays[index].brightness = min(max(value, 0), 1)
+        brightnessController.set(displays[index].brightness, for: id)
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("DisPlayLite: 切换开机启动失败 — \(error.localizedDescription)")
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    // MARK: 权限
+
+    func grantAudio() {
+        if AudioCapturePermission.status == .undetermined {
+            audioController.requestPermission { _ in }
+        } else {
+            openPrivacy("Privacy_ScreenCapture") // “系统音频录制”和录屏在同一页
+        }
+    }
+
+    func grantKeys() { openPrivacy("Privacy_Accessibility") }
+
+    private func openPrivacy(_ pane: String) {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    private func enableKeysWhenTrusted() {
+        keys.start()
+        keysEnabled = keys.isActive
+        guard !keysEnabled, trustTimer == nil else { return }
+        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self else { return }
+            keys.start()
+            guard keys.isActive else { return }
+            keysEnabled = true
+            timer.invalidate()
+            trustTimer = nil
+        }
+    }
+
+    // MARK: 按键
+
+    private func handle(_ key: MediaKeys.Key, isDown: Bool, isRepeat: Bool, fine: Bool) -> Bool {
+        let step = fine ? Self.step / 4 : Self.step
+        switch key {
+        case .volumeUp, .volumeDown, .mute:
+            // 设备自带音量控制时让系统自己处理，保留原生体验。
+            guard audio.mode == .software else { return false }
+            guard isDown else { return true }
+            if key == .mute {
+                if !isRepeat { toggleMute() }
+            } else {
+                setVolume(snap(audio.volume, by: key == .volumeUp ? step : -step))
+            }
+            hud.show(icon: volumeIcon, value: audio.muted ? 0 : audio.volume, on: screenUnderMouse)
+
+        case .brightnessUp, .brightnessDown:
+            guard let display = brightnessTarget else { return false }
+            guard isDown else { return true }
+            let value = min(max(snap(display.brightness, by: key == .brightnessUp ? step : -step), 0), 1)
+            setBrightness(value, for: display.id)
+            hud.show(icon: "sun.max.fill", value: value, on: NSScreen.screens.first { $0.displayID == display.id })
+        }
+        return true
+    }
+
+    /// 对齐到整格，避免拖过滑块后按键出现零碎数值。
+    private func snap(_ value: Float, by step: Float) -> Float {
+        let unit = abs(step)
+        return ((value / unit).rounded() + (step > 0 ? 1 : -1)) * unit
+    }
+
+    var volumeIcon: String {
+        if audio.muted || audio.volume == 0 { return "speaker.slash.fill" }
+        if audio.volume < 0.34 { return "speaker.wave.1.fill" }
+        return audio.volume < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+    }
+
+    private var screenUnderMouse: NSScreen? {
+        NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+    }
+
+    /// 调鼠标所在的显示器；鼠标在内置屏幕上时交还给系统。
+    private var brightnessTarget: ExternalDisplay? {
+        guard let id = screenUnderMouse?.displayID else { return nil }
+        return displays.first { $0.id == id }
+    }
+}

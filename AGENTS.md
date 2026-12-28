@@ -1,0 +1,17 @@
+# DisPlayLite
+
+菜单栏小工具：给不支持电脑端调音量的外接显示器调音量，并通过 DDC/CI 调亮度。仅 Apple 芯片，macOS 14.2+。
+
+- 构建并安装：`./build.sh`，然后 `open /Applications/DisPlayLite.app`
+- 签名证书写在本地文件 `.signing-identity`（不提交）或环境变量 `SIGN_IDENTITY`，都没有时用临时签名
+- 必须用 `open` 启动。直接运行二进制时，系统权限会算到终端头上
+- 调试音频：`open --env DISPLAYLITE_DEBUG=1 --stderr /tmp/dl.log /Applications/DisPlayLite.app`，每 2 秒输出调音前后的峰值
+
+## 实现要点
+
+- 音量（`SoftwareVolume.swift`、`gain.c`）：Core Audio process tap 截住发往该设备的声音，乘增益后经私有聚合设备送回。只在默认输出设备没有音量控制时启用，否则交给系统
+- tap 全程静掉原声。因此未授权“系统音频录制”时绝不能创建 tap，出错时必须拆掉，否则整台电脑没有声音
+- 音频循环只在有其他进程播放时运行，常驻会阻止电脑睡眠
+- `gain.c` 的回调在实时线程上执行，不能加锁、分配内存或调用 Swift
+- 亮度（`BrightnessController.swift`、`ddc.c`）：用 IOKit 未公开的 `IOAVService` 接口，因此不能上架 Mac App Store
+- 按键（`MediaKeys.swift`）：需要“辅助功能”权限。不需要接管的按键一律放行给系统
