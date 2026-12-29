@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import os
 
 struct AudioState: Equatable {
     enum Mode: Equatable {
@@ -38,6 +39,9 @@ final class AudioController {
     private var timer: DispatchSourceTimer?
     private var lastCallbacks: UInt64 = 0
     private var stalls = 0
+    private var failures = 0
+    private var retry: DispatchWorkItem?
+    private let log = Logger(subsystem: "com.fly.displaylite", category: "audio")
     private let debug = ProcessInfo.processInfo.environment["DISPLAYLITE_DEBUG"] != nil
 
     func start() {
@@ -58,11 +62,28 @@ final class AudioController {
         }
     }
 
-    /// 退出前同步释放，让声音立刻恢复直通。
-    func shutdown() { queue.sync { engine = nil } }
+    /// 退出前释放，让声音立刻恢复直通。启动音频可能阻塞十几秒，所以最多等 1 秒，
+    /// 超时也没关系，进程退出后系统会自动清理。
+    func shutdown() {
+        let done = DispatchSemaphore(value: 0)
+        queue.async { [self] in
+            engine = nil
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 1)
+    }
 
     func reloadAfterWake() {
         queue.asyncAfter(deadline: .now() + 2) { [self] in reload(force: true) }
+    }
+
+    /// 处于失败状态时立即重试，打开菜单时调用。
+    func retryIfFailed() {
+        queue.async { [self] in
+            guard case .failed = state.mode else { return }
+            failures = 0
+            reload(force: true)
+        }
     }
 
     func requestPermission(_ done: @escaping (Bool) -> Void) {
@@ -118,6 +139,9 @@ final class AudioController {
         let currentUID = current == 0 ? "" : HAL.string(current, kAudioDevicePropertyDeviceUID) ?? ""
         guard force || current != device || currentUID != uid else { return }
 
+        if currentUID != uid { failures = 0 }
+        retry?.cancel()
+        retry = nil
         engine = nil
         deviceListeners = []
         idleStop?.cancel()
@@ -166,7 +190,7 @@ final class AudioController {
             lastCallbacks = 0
             updateActivity()
         } catch {
-            fail((error as? SoftwareVolume.Failure)?.message ?? error.localizedDescription)
+            handle(error)
         }
     }
 
@@ -175,12 +199,36 @@ final class AudioController {
         state.muted = (HAL.get(device, HAL.mute, UInt32(0)) ?? 0) != 0
     }
 
-    /// 出错时一定要拆掉 tap，宁可调不了音量也不能没有声音。
-    private func fail(_ message: String) {
-        NSLog("DisPlayLite: 软件调音已停用 — \(message)")
+    /// 睡眠唤醒、插拔显示器时设备会短暂不可用，先快速重建几次；仍不行才放弃接管。
+    /// 快速重建期间保留 tap，避免突然以满音量直通。
+    private func handle(_ error: Error) {
+        let failure = error as? SoftwareVolume.Failure
+        let message = failure?.message ?? error.localizedDescription
+        guard failure?.isPermanent != true else { return fail(message, retrying: false) }
+        failures += 1
+        log.notice("第 \(self.failures) 次失败：\(message, privacy: .public)")
+        if failures <= 3 {
+            scheduleRetry(after: 0.5 * Double(failures))
+        } else {
+            fail(message)
+        }
+    }
+
+    /// 放弃接管时一定要拆掉 tap，宁可调不了音量也不能没有声音。之后仍在后台重试。
+    private func fail(_ message: String, retrying: Bool = true) {
+        log.error("软件调音已停用：\(message, privacy: .public)")
         engine = nil
         state.mode = .failed(message)
         publish()
+        // 每次重试都会短暂打断声音，所以间隔逐渐拉长。
+        if retrying { scheduleRetry(after: min(60, 10 * Double(max(1, failures - 3)))) }
+    }
+
+    private func scheduleRetry(after delay: TimeInterval) {
+        retry?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.reload(force: true) }
+        retry = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// 有其他进程在播放时才运行音频循环。
@@ -204,12 +252,12 @@ final class AudioController {
         if processes.contains(where: { HAL.get($0, running, UInt32(0)) == 1 }) {
             idleStop?.cancel()
             idleStop = nil
-            guard !engine.isRunning else { return }
+            guard !engine.isRunning, retry == nil else { return }
             do {
                 try engine.start()
                 lastCallbacks = engine.callbacks
             } catch {
-                fail((error as? SoftwareVolume.Failure)?.message ?? error.localizedDescription)
+                handle(error)
             }
         } else if engine.isRunning, idleStop == nil {
             // 多等几秒再停，避免连续的提示音每次都被截掉开头。
@@ -245,7 +293,9 @@ final class AudioController {
                 reload(force: true)
             }
         } else {
+            if failures > 0 { log.notice("软件调音已恢复") }
             stalls = 0
+            failures = 0
             lastCallbacks = engine.callbacks
         }
     }

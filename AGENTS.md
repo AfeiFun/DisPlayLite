@@ -11,6 +11,9 @@
 
 - 音量（`SoftwareVolume.swift`、`gain.c`）：Core Audio process tap 截住发往该设备的声音，乘增益后经私有聚合设备送回。只在默认输出设备没有音量控制时启用，否则交给系统
 - tap 全程静掉原声。因此未授权“系统音频录制”时绝不能创建 tap，出错时必须拆掉，否则整台电脑没有声音
+- 睡眠唤醒、插拔显示器时启动音频会短暂失败（常见 `'stop'`，即 1937010544），必须重建重试，不能一次失败就停用
+- 同时接两台 DisplayPort 显示器时，实测只有最后重新协商信号的那台能出声，另一台启动音频会阻塞 10 秒后报 `'stop'`。这是系统驱动层的问题，重新插拔或切换刷新率可恢复
+- 查日志：`log show --last 1h --predicate 'subsystem == "com.fly.displaylite"'`
 - 音频循环只在有其他进程播放时运行，常驻会阻止电脑睡眠
 - `gain.c` 的回调在实时线程上执行，不能加锁、分配内存或调用 Swift
 - 亮度（`BrightnessController.swift`、`ddc.c`）：用 IOKit 未公开的 `IOAVService` 接口，因此不能上架 Mac App Store

@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
     /// 打开菜单时重新读取，跟上用显示器自带按键做的调整。
     func menuOpened() {
         brightnessController.scan()
+        audioController.retryIfFailed()
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 

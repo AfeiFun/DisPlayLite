@@ -10,7 +10,11 @@ import Foundation
 ///
 /// 所有方法都必须在同一个串行队列上调用。
 final class SoftwareVolume {
-    struct Failure: Error { let message: String }
+    struct Failure: Error {
+        let message: String
+        /// 设备本身不适用时重试没有意义。
+        var isPermanent = false
+    }
 
     let device: AudioObjectID
     private let gain = dl_gain_create()
@@ -40,7 +44,12 @@ final class SoftwareVolume {
 
     func start() throws {
         guard !isRunning else { return }
-        try check(AudioDeviceStart(aggregate, proc), "启动音频")
+        let status = AudioDeviceStart(aggregate, proc)
+        // 硬件没有响应时会阻塞约 10 秒再返回这个错误，此时任何应用都无法向该设备播放。
+        if status == kAudioHardwareNotRunningError {
+            throw Failure(message: "显示器的声音通道没有启动，请重新插拔它的视频线")
+        }
+        try check(status, "启动音频")
         isRunning = true
     }
 
@@ -79,7 +88,7 @@ final class SoftwareVolume {
             AudioStreamBasicDescription())
         guard let format, format.mFormatID == kAudioFormatLinearPCM,
               format.mFormatFlags & kAudioFormatFlagIsFloat != 0, format.mBitsPerChannel == 32
-        else { throw Failure(message: "不支持这台设备的音频格式") }
+        else { throw Failure(message: "不支持这台设备的音频格式", isPermanent: true) }
 
         try check(
             AudioDeviceCreateIOProcID(aggregate, dl_gain_ioproc, UnsafeMutableRawPointer(gain), &proc),

@@ -62,7 +62,7 @@ struct MenuView: View {
             Notice(text: "\(audio.deviceName) 不能直接调音量，需要“系统音频录制”权限来代为调节。声音只在本机处理，不会保存。",
                    action: model.grantAudio)
         case .failed(let reason):
-            Text("音量不可调：\(reason)").font(.caption).foregroundStyle(.secondary)
+            Text("音量暂时不可调：\(reason)").font(.caption).foregroundStyle(.secondary)
         case .none:
             Text("没有声音输出设备").font(.caption).foregroundStyle(.secondary)
         }
