@@ -23,6 +23,7 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             volume
+            if model.canRepair || model.isRepairing { repair }
             ForEach(model.displays) { display in
                 SliderRow(
                     title: "亮度", detail: display.name, icon: "sun.max.fill",
@@ -48,6 +49,18 @@ struct MenuView: View {
         .padding(14)
         .frame(width: 280)
         .onAppear { model.menuOpened() }
+    }
+
+    private var repair: some View {
+        HStack {
+            Text(model.isRepairing ? "正在修复，最多约 20 秒…" : "显示器没有声音？")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button("修复声音", action: model.repairAudio)
+                .controlSize(.small)
+                .disabled(model.isRepairing)
+                .help("临时切换刷新率，让显示器重新连接声音。屏幕会黑一两秒；同时接了其他显示器时，它们可能会没有声音。")
+        }
     }
 
     @ViewBuilder private var volume: some View {

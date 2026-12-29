@@ -17,6 +17,7 @@ Tools such as MonitorControl ask the display to change its own volume over DDC/C
 - **Volume**: slider, keyboard volume keys and mute, remembered per device
 - **Brightness**: real backlight control over DDC/CI; brightness keys act on the display under the pointer
 - **Fine steps**: hold Option + Shift for quarter steps
+- **Repair Sound**: reconnects a display that has suddenly gone silent; the screen goes black for a second or two
 - **No driver**: uses the built-in Core Audio process tap instead of a virtual sound card
 - **Stays out of the way**: volume keys are left to macOS when the output device has its own volume control
 
@@ -48,6 +49,8 @@ No signing certificate is required, but you may have to grant permissions again 
 ## Known limitations
 
 - The display's own volume is the ceiling, so set it to the loudest level you need first
+- With several displays connected, Repair Sound may leave another display without sound
+- Repair Sound is unavailable on displays with a single refresh rate; reconnect the video cable instead
 - No Intel support, and no software volume for aggregate devices
 - Uses private APIs (`IOAVService`, TCC queries), so it cannot ship on the Mac App Store and may need changes after major macOS updates
 - After a period of silence, the very start of the next sound may be cut off

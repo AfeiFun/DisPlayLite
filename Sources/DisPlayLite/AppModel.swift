@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var audio = AudioState()
     @Published private(set) var displays: [ExternalDisplay] = []
     @Published private(set) var keysEnabled = false
+    @Published private(set) var isRepairing = false
     @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private let audioController = AudioController()
@@ -75,6 +76,30 @@ final class AppModel: ObservableObject {
             NSLog("DisPlayLite: 切换开机启动失败 — \(error.localizedDescription)")
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    // MARK: 修复声音
+
+    /// 当前输出设备是外接显示器，且能通过切换刷新率重新协商信号。
+    var canRepair: Bool {
+        guard let id = DisplayRelink.display(forAudioUID: audio.deviceUID) else { return false }
+        return DisplayRelink.isAvailable(for: id)
+    }
+
+    func repairAudio() {
+        let uid = audio.deviceUID
+        guard !isRepairing, let id = DisplayRelink.display(forAudioUID: uid) else { return }
+        isRepairing = true
+        audioController.park { [self] in
+            DisplayRelink.run(id) { [self] restored in
+                audioController.verify(deviceUID: uid) { [self] ok in
+                    isRepairing = false
+                    let text = !restored ? "请检查显示器刷新率" : ok ? "声音已恢复" : "未恢复，请重新插拔视频线"
+                    hud.show(icon: ok && restored ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                             text: text, on: NSScreen.screens.first { $0.displayID == id })
+                }
+            }
+        }
     }
 
     // MARK: 权限

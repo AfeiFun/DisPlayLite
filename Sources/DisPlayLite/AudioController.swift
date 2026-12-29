@@ -13,6 +13,7 @@ struct AudioState: Equatable {
 
     var mode: Mode = .none
     var deviceName = ""
+    var deviceUID = ""
     var volume: Float = 1
     var muted = false
 
@@ -41,6 +42,7 @@ final class AudioController {
     private var stalls = 0
     private var failures = 0
     private var retry: DispatchWorkItem?
+    private var parked: Parked?
     private let log = Logger(subsystem: "com.fly.displaylite", category: "audio")
     private let debug = ProcessInfo.processInfo.environment["DISPLAYLITE_DEBUG"] != nil
 
@@ -83,6 +85,71 @@ final class AudioController {
             guard case .failed = state.mode else { return }
             failures = 0
             reload(force: true)
+        }
+    }
+
+    /// 修复期间临时改动过的系统设置，结束后要还原。
+    private struct Parked {
+        let systemOutput: AudioObjectID?
+        let speaker: AudioObjectID
+        let mute: UInt32?
+    }
+
+    /// 把声音临时移到内置扬声器（静音），让其他应用停止向显示器播放。
+    /// 播放过程中重新协商信号，反而会让显示器的声音通道卡住。
+    func park(_ done: @escaping () -> Void) {
+        queue.async { [self] in
+            if let speaker = HAL.builtInOutput, speaker != device {
+                let canMute = HAL.isSettable(speaker, HAL.mute)
+                parked = Parked(
+                    systemOutput: HAL.get(HAL.system, HAL.systemOutput, AudioObjectID(0)),
+                    speaker: speaker,
+                    mute: canMute ? HAL.get(speaker, HAL.mute, UInt32(0)) : nil)
+                if canMute { HAL.set(speaker, HAL.mute, UInt32(1)) }
+                HAL.set(HAL.system, HAL.defaultOutputAddress, speaker)
+                HAL.set(HAL.system, HAL.systemOutput, speaker)
+            }
+            reload(force: true)
+            // 给其他应用留出切换设备的时间。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: done)
+        }
+    }
+
+    private func unpark() {
+        guard let parked else { return }
+        self.parked = nil
+        if let output = parked.systemOutput, output != 0 { HAL.set(HAL.system, HAL.systemOutput, output) }
+        guard let mute = parked.mute else { return }
+        // 等声音都移走后再解除静音，避免扬声器突然响一下。
+        queue.asyncAfter(deadline: .now() + 1) { HAL.set(parked.speaker, HAL.mute, mute) }
+    }
+
+    /// 显示器重新协商信号后调用：切回原设备，并确认声音真的能播放。
+    /// `done` 在主线程触发。硬件仍无响应时会等待约 10 秒。
+    func verify(deviceUID: String, _ done: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            if let target = HAL.device(uid: deviceUID), target != HAL.defaultOutput {
+                HAL.set(HAL.system, HAL.defaultOutputAddress, target)
+            }
+            unpark()
+            failures = 0
+            reload(force: true)
+
+            var ok = uid == deviceUID && retry == nil
+            if ok, let engine {
+                do {
+                    try engine.start()
+                    let before = engine.callbacks
+                    usleep(300_000)
+                    ok = engine.callbacks > before
+                } catch {
+                    handle(error)
+                    ok = false
+                }
+                updateActivity() // 没有声音在播放时，让它按正常流程停下
+            }
+            log.notice("修复声音：\(ok ? "成功" : "失败", privacy: .public)")
+            DispatchQueue.main.async { done(ok) }
         }
     }
 
@@ -152,6 +219,7 @@ final class AudioController {
         defer { publish() }
 
         guard current != 0, !currentUID.isEmpty else { return }
+        state.deviceUID = currentUID
         state.deviceName = HAL.string(current, kAudioObjectPropertyName) ?? "未知设备"
 
         if HAL.isSettable(current, HAL.volume) {

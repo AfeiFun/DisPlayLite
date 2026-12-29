@@ -47,7 +47,7 @@ final class SoftwareVolume {
         let status = AudioDeviceStart(aggregate, proc)
         // 硬件没有响应时会阻塞约 10 秒再返回这个错误，此时任何应用都无法向该设备播放。
         if status == kAudioHardwareNotRunningError {
-            throw Failure(message: "显示器的声音通道没有启动，请重新插拔它的视频线")
+            throw Failure(message: "显示器的声音通道没有启动，请修复声音或重新插拔视频线")
         }
         try check(status, "启动音频")
         isRunning = true

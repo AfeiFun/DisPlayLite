@@ -55,9 +55,32 @@ enum HAL {
             && settable.boolValue
     }
 
+    static let defaultOutputAddress = address(kAudioHardwarePropertyDefaultOutputDevice)
+    static let systemOutput = address(kAudioHardwarePropertyDefaultSystemOutputDevice)
+
+    static var builtInOutput: AudioObjectID? {
+        objects(system, kAudioHardwarePropertyDevices).first { id in
+            var streams = address(kAudioDevicePropertyStreams, kAudioDevicePropertyScopeOutput)
+            var size: UInt32 = 0
+            return get(id, address(kAudioDevicePropertyTransportType), UInt32(0)) == kAudioDeviceTransportTypeBuiltIn
+                && AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &size) == noErr && size > 0
+        }
+    }
+
     static var defaultOutput: AudioObjectID? {
-        let id = get(system, address(kAudioHardwarePropertyDefaultOutputDevice), AudioObjectID(0))
+        let id = get(system, defaultOutputAddress, AudioObjectID(0))
         return id == 0 ? nil : id
+    }
+
+    static func device(uid: String) -> AudioObjectID? {
+        var addr = address(kAudioHardwarePropertyTranslateUIDToDevice)
+        var name = uid as CFString
+        var id = AudioObjectID(0)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafeMutablePointer(to: &name) {
+            AudioObjectGetPropertyData(system, &addr, UInt32(MemoryLayout<CFString>.size), $0, &size, &id)
+        }
+        return status == noErr && id != 0 ? id : nil
     }
 
     /// 当前进程在 Core Audio 里的对象，tap 必须排除它，否则会截住自己的输出。

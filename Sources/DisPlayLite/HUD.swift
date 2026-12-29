@@ -19,8 +19,18 @@ final class HUD {
     }()
 
     func show(icon: String, value: Float, on screen: NSScreen?) {
-        model.icon = icon
+        model.text = nil
         model.value = value
+        present(icon: icon, for: 1.2, on: screen)
+    }
+
+    func show(icon: String, text: String, on screen: NSScreen?) {
+        model.text = text
+        present(icon: icon, for: 4, on: screen)
+    }
+
+    private func present(icon: String, for duration: TimeInterval, on screen: NSScreen?) {
+        model.icon = icon
         guard let area = (screen ?? NSScreen.main)?.visibleFrame else { return }
         panel.setFrameOrigin(NSPoint(x: area.midX - 130, y: area.maxY - 64))
         panel.alphaValue = 1
@@ -34,13 +44,14 @@ final class HUD {
             }
         }
         hide = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 }
 
 private final class HUDModel: ObservableObject {
     @Published var icon = "speaker.wave.2.fill"
     @Published var value: Float = 0
+    @Published var text: String?
 }
 
 private struct HUDView: View {
@@ -49,17 +60,22 @@ private struct HUDView: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: model.icon).frame(width: 24)
-            GeometryReader { geo in
-                Capsule().fill(.primary.opacity(0.18))
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(.primary).frame(width: geo.size.width * CGFloat(model.value))
-                    }
-                    .clipShape(Capsule())
+            if let text = model.text {
+                Text(text).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 0)
+            } else {
+                GeometryReader { geo in
+                    Capsule().fill(.primary.opacity(0.18))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.primary).frame(width: geo.size.width * CGFloat(model.value))
+                        }
+                        .clipShape(Capsule())
+                }
+                .frame(height: 6)
+                Text("\(Int((model.value * 100).rounded()))")
+                    .font(.system(size: 13, weight: .medium)).monospacedDigit()
+                    .frame(width: 28, alignment: .trailing)
             }
-            .frame(height: 6)
-            Text("\(Int((model.value * 100).rounded()))")
-                .font(.system(size: 13, weight: .medium)).monospacedDigit()
-                .frame(width: 28, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .frame(width: 260, height: 48)
