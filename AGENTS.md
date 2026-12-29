@@ -17,6 +17,7 @@
 - 自动修复：连续两次 `'stop'` 才触发，每次故障只试一次，间隔至少 5 分钟，避免反复黑屏
 - 查日志：`log show --last 1h --predicate 'subsystem == "com.fly.displaylite"'`
 - 音频循环只在有其他进程播放时运行，常驻会阻止电脑睡眠
+- 判断是否有进程在播放：`kAudioProcessPropertyIsRunningOutput` 只能读取，macOS 27 实测从不发通知；要监听进程的 `IsRunning` 和设备的 `DeviceIsRunningSomewhere`，并定时核对。漏掉一次开始播放就是完全没有声音，且不会有任何报错
 - `gain.c` 的回调在实时线程上执行，不能加锁、分配内存或调用 Swift
 - 亮度（`BrightnessController.swift`、`ddc.c`）：用 IOKit 未公开的 `IOAVService` 接口，因此不能上架 Mac App Store
 - 按键（`MediaKeys.swift`）：需要“辅助功能”权限。不需要接管的按键一律放行给系统

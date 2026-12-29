@@ -40,7 +40,8 @@ final class AudioController {
 
     private var idleStop: DispatchWorkItem?
     private var timer: DispatchSourceTimer?
-    private var lastCallbacks: UInt64 = 0
+    /// 上次检查时的回调次数，刚启动、还没有基准时为 nil。
+    private var lastCallbacks: UInt64?
     private var stalls = 0
     private var failures = 0
     private var stuckReported = false
@@ -257,9 +258,12 @@ final class AudioController {
             deviceListeners = [
                 HALListener(current, HAL.address(kAudioDevicePropertyNominalSampleRate), on: queue) {
                     [weak self] in self?.reload(force: true)
-                }
+                },
+                HALListener(current, HAL.address(kAudioDevicePropertyDeviceIsRunningSomewhere), on: queue) {
+                    [weak self] in self?.updateActivity()
+                },
             ]
-            lastCallbacks = 0
+            lastCallbacks = nil
             updateActivity()
         } catch {
             handle(error)
@@ -311,15 +315,26 @@ final class AudioController {
         queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// 有其他进程在播放时才运行音频循环。
+    private var otherProcesses: [AudioObjectID] {
+        let own = HAL.ownProcess
+        return HAL.objects(HAL.system, kAudioHardwarePropertyProcessObjectList).filter { $0 != own }
+    }
+
+    private func isPlaying(_ processes: [AudioObjectID]) -> Bool {
+        let address = HAL.address(kAudioProcessPropertyIsRunningOutput)
+        return processes.contains { HAL.get($0, address, UInt32(0)) == 1 }
+    }
+
+    /// 有其他进程在播放时才运行音频循环。tap 一直静掉原声，漏掉一次“开始播放”就是完全没有声音，
+    /// 所以除了监听通知，`tick` 还会定期调用这里核对。
     private func updateActivity() {
         guard let engine else {
             outputListeners = [:]
             return
         }
-        let running = HAL.address(kAudioProcessPropertyIsRunningOutput)
-        let own = HAL.ownProcess
-        let processes = HAL.objects(HAL.system, kAudioHardwarePropertyProcessObjectList).filter { $0 != own }
+        // IsRunningOutput 只能读取，实测从不发通知，要监听 IsRunning。
+        let running = HAL.address(kAudioProcessPropertyIsRunning)
+        let processes = otherProcesses
 
         let alive = Set(processes)
         outputListeners = outputListeners.filter { alive.contains($0.key) }
@@ -329,21 +344,25 @@ final class AudioController {
             }
         }
 
-        if processes.contains(where: { HAL.get($0, running, UInt32(0)) == 1 }) {
+        if isPlaying(processes) {
             idleStop?.cancel()
             idleStop = nil
             guard !engine.isRunning, retry == nil else { return }
             do {
                 try engine.start()
-                lastCallbacks = engine.callbacks
+                lastCallbacks = nil
+                log.notice("开始转发声音")
             } catch {
                 handle(error)
             }
         } else if engine.isRunning, idleStop == nil {
             // 多等几秒再停，避免连续的提示音每次都被截掉开头。
             let work = DispatchWorkItem { [weak self] in
-                self?.engine?.stop()
-                self?.idleStop = nil
+                guard let self else { return }
+                idleStop = nil
+                guard !isPlaying(otherProcesses) else { return }
+                self.engine?.stop()
+                log.notice("没有声音在播放，停止转发")
             }
             idleStop = work
             queue.asyncAfter(deadline: .now() + 8, execute: work)
@@ -361,10 +380,16 @@ final class AudioController {
             FileHandle.standardError.write(Data(
                 "running=\(engine.isRunning) callbacks=\(engine.callbacks) volume=\(state.volume) in=\(p.input) out=\(p.output)\n".utf8))
         }
+        // 放在看门狗之后执行：刚启动的循环还没有回调，不能马上判定为卡住。
+        defer { updateActivity() }
         guard engine.isRunning else { return }
+        guard let last = lastCallbacks else {
+            lastCallbacks = engine.callbacks
+            return
+        }
 
         // 看门狗：音频循环卡住时重建，反复失败就放弃接管，把声音还给系统。
-        if engine.callbacks == lastCallbacks {
+        if engine.callbacks == last {
             stalls += 1
             if stalls >= 3 {
                 stalls = 0
