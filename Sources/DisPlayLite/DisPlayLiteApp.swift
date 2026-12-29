@@ -40,10 +40,12 @@ struct MenuView: View {
             Divider()
             HStack {
                 Toggle("开机启动", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
-                    .toggleStyle(.checkbox)
+                Toggle("自动修复声音", isOn: $model.autoRepair)
+                    .help("显示器的声音通道卡住时自动修复。屏幕会黑一两秒，全屏演示时可以关闭。")
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
             }
+            .toggleStyle(.checkbox)
             .controlSize(.small)
         }
         .padding(14)

@@ -17,7 +17,7 @@ Tools such as MonitorControl ask the display to change its own volume over DDC/C
 - **Volume**: slider, keyboard volume keys and mute, remembered per device
 - **Brightness**: real backlight control over DDC/CI; brightness keys act on the display under the pointer
 - **Fine steps**: hold Option + Shift for quarter steps
-- **Repair Sound**: reconnects a display that has suddenly gone silent; the screen goes black for a second or two
+- **Repair Sound**: reconnects a display that has suddenly gone silent; the screen goes black for a second or two. Also runs automatically when the sound is confirmed stuck, and can be turned off
 - **No driver**: uses the built-in Core Audio process tap instead of a virtual sound card
 - **Stays out of the way**: volume keys are left to macOS when the output device has its own volume control
 
@@ -54,6 +54,7 @@ No signing certificate is required, but you may have to grant permissions again 
 - No Intel support, and no software volume for aggregate devices
 - Uses private APIs (`IOAVService`, TCC queries), so it cannot ship on the Mac App Store and may need changes after major macOS updates
 - After a period of silence, the very start of the next sound may be cut off
+- Volume keys stop working if another app intercepts them first, such as a tool that takes over headset remote buttons
 - Do not run it alongside MonitorControl or BetterDisplay, which compete for the same keys
 
 If audio misbehaves, quit DisPlayLite to restore the system's normal output.

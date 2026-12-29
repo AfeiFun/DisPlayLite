@@ -24,6 +24,8 @@ struct AudioState: Equatable {
 final class AudioController {
     /// 状态变化回调，在主线程触发。
     var onChange: ((AudioState) -> Void)?
+    /// 确认某台设备的声音通道卡住时触发，每次故障只触发一次，在主线程。参数是设备 UID。
+    var onStuck: ((String) -> Void)?
 
     private let queue = DispatchQueue(label: "displaylite.audio", qos: .userInitiated)
     private var state = AudioState()
@@ -41,6 +43,7 @@ final class AudioController {
     private var lastCallbacks: UInt64 = 0
     private var stalls = 0
     private var failures = 0
+    private var stuckReported = false
     private var retry: DispatchWorkItem?
     private var parked: Parked?
     private let log = Logger(subsystem: "com.fly.displaylite", category: "audio")
@@ -148,6 +151,7 @@ final class AudioController {
                 }
                 updateActivity() // 没有声音在播放时，让它按正常流程停下
             }
+            if !ok { stuckReported = true } // 刚修过仍失败，不再自动重来
             log.notice("修复声音：\(ok ? "成功" : "失败", privacy: .public)")
             DispatchQueue.main.async { done(ok) }
         }
@@ -275,6 +279,14 @@ final class AudioController {
         guard failure?.isPermanent != true else { return fail(message, retrying: false) }
         failures += 1
         log.notice("第 \(self.failures) 次失败：\(message, privacy: .public)")
+        // 连续两次都卡住才算数，排除刚接上时的短暂不可用。
+        if failure?.isStuck == true, failures >= 2, !stuckReported {
+            stuckReported = true
+            let stuckUID = uid
+            DispatchQueue.main.async { [self] in onStuck?(stuckUID) }
+            // 每次重试会堵住队列约 10 秒，先让出时间给自动修复；没有启用时再接着重试。
+            return scheduleRetry(after: 3)
+        }
         if failures <= 3 {
             scheduleRetry(after: 0.5 * Double(failures))
         } else {
@@ -364,6 +376,7 @@ final class AudioController {
             if failures > 0 { log.notice("软件调音已恢复") }
             stalls = 0
             failures = 0
+            stuckReported = false
             lastCallbacks = engine.callbacks
         }
     }

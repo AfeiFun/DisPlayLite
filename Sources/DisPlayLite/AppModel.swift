@@ -9,6 +9,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var displays: [ExternalDisplay] = []
     @Published private(set) var keysEnabled = false
     @Published private(set) var isRepairing = false
+    @Published var autoRepair = UserDefaults.standard.object(forKey: "autoRepair") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoRepair, forKey: "autoRepair") }
+    }
     @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private let audioController = AudioController()
@@ -16,10 +19,12 @@ final class AppModel: ObservableObject {
     private let keys = MediaKeys()
     private let hud = HUD()
     private var trustTimer: Timer?
+    private var lastAutoRepair: Date?
     private static let step: Float = 1.0 / 16
 
     func start() {
         audioController.onChange = { [weak self] in self?.audio = $0 }
+        audioController.onStuck = { [weak self] in self?.autoRepairIfAllowed(uid: $0) }
         brightnessController.onChange = { [weak self] in self?.displays = $0 }
         keys.handler = { [weak self] in self?.handle($0, isDown: $1, isRepeat: $2, fine: $3) ?? false }
 
@@ -84,6 +89,20 @@ final class AppModel: ObservableObject {
     var canRepair: Bool {
         guard let id = DisplayRelink.display(forAudioUID: audio.deviceUID) else { return false }
         return DisplayRelink.isAvailable(for: id)
+    }
+
+    /// 屏幕会黑一两秒，所以限制频率：每次故障只试一次，且两次之间至少隔 5 分钟。
+    private func autoRepairIfAllowed(uid: String) {
+        guard autoRepair, !isRepairing, audio.deviceUID == uid else { return }
+        let screen = NSScreen.screens.first { $0.displayID == DisplayRelink.display(forAudioUID: uid) }
+        let recent = lastAutoRepair.map { Date().timeIntervalSince($0) < 300 } ?? false
+        guard canRepair, !recent else {
+            hud.show(icon: "exclamationmark.triangle.fill", text: "显示器没有声音，请插拔视频线", on: screen)
+            return
+        }
+        lastAutoRepair = Date()
+        hud.show(icon: "wrench.and.screwdriver.fill", text: "正在恢复声音，屏幕会黑一下", on: screen)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in repairAudio() }
     }
 
     func repairAudio() {
