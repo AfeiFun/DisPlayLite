@@ -46,7 +46,7 @@ struct MenuView: View {
             HStack {
                 Toggle("开机启动", isOn: Binding(get: { model.launchAtLogin }, set: model.setLaunchAtLogin))
                 Toggle("自动修复声音", isOn: $model.autoRepair)
-                    .help("显示器的声音通道卡住时自动修复。屏幕会黑一两秒，全屏演示时可以关闭。")
+                    .help("声音通道卡住时，会先用不影响画面的办法恢复。勾选后，仍不行时再自动切换刷新率，屏幕会黑一两秒。")
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
             }
@@ -78,7 +78,7 @@ struct MenuView: View {
             Button("修复声音", action: model.repairAudio)
                 .controlSize(.small)
                 .disabled(model.isRepairing)
-                .help("临时切换刷新率，让显示器重新连接声音。屏幕会黑一两秒；同时接了其他显示器时，它们可能会没有声音。")
+                .help("重新连接这台显示器的声音，一般不影响画面；仍不行时会切换刷新率，屏幕黑一两秒。")
         }
     }
 

@@ -18,7 +18,7 @@ Tools such as MonitorControl ask the display to change its own volume over DDC/C
 - **Brightness**: real backlight control over DDC/CI; brightness keys act on the display under the pointer
 - **Every display**: external, built-in and mirrored displays are all listed and update as you plug and unplug; pick which one plays sound from the menu
 - **Fine steps**: hold Option + Shift for quarter steps
-- **Repair Sound**: reconnects a display that has suddenly gone silent; the screen goes black for a second or two. Also runs automatically when the sound is confirmed stuck, and can be turned off
+- **Repair Sound**: brings the sound back automatically when a display goes silent after plugging or waking, without touching the picture. If that is not enough it switches the refresh rate, which blacks out the screen for a second or two; that step can be kept manual
 - **No driver**: uses the built-in Core Audio process tap instead of a virtual sound card
 - **Stays out of the way**: volume keys are left to macOS when the output device has its own volume control
 

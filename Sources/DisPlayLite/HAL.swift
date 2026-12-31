@@ -32,12 +32,20 @@ enum HAL {
     }
 
     static func objects(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
-        var addr = address(selector)
+        objects(id, address(selector))
+    }
+
+    static func objects(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress) -> [AudioObjectID] {
+        array(id, addr, AudioObjectID(0))
+    }
+
+    static func array<T: BitwiseCopyable>(_ id: AudioObjectID, _ addr: AudioObjectPropertyAddress, _ initial: T) -> [T] {
+        var addr = addr
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var list = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        var list = [T](repeating: initial, count: Int(size) / MemoryLayout<T>.stride)
         guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &list) == noErr else { return [] }
-        return Array(list.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
+        return Array(list.prefix(Int(size) / MemoryLayout<T>.stride))
     }
 
     @discardableResult

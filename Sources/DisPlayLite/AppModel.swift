@@ -48,6 +48,12 @@ final class AppModel: ObservableObject {
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.menuOpened() }
         NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.brightnessController.scan(after: 3)
+            self?.audioController.refreshLinkSoon()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.brightnessController.scan(after: 3)
@@ -103,13 +109,10 @@ final class AppModel: ObservableObject {
 
     // MARK: 修复声音
 
-    /// 当前输出设备是外接显示器，且能通过切换刷新率重新协商信号。
-    var canRepair: Bool {
-        guard let id = DisplayRelink.display(forAudioUID: audio.deviceUID) else { return false }
-        return DisplayRelink.isAvailable(for: id)
-    }
+    /// 当前输出设备是外接显示器。
+    var canRepair: Bool { DisplayRelink.display(forAudioUID: audio.deviceUID) != nil }
 
-    /// 屏幕会黑一两秒，所以限制频率：每次故障只试一次，且两次之间至少隔 5 分钟。
+    /// 不黑屏的办法已经试过仍不行时才会走到这里，接下来只能切换刷新率。屏幕会黑一两秒，所以限制频率：每次故障只试一次，且两次之间至少隔 5 分钟。
     private func autoRepairIfAllowed(uid: String) {
         guard !isRepairing, audio.deviceUID == uid else { return }
         let screen = NSScreen.screens.first { $0.displayID == DisplayRelink.display(forAudioUID: uid) }
@@ -118,18 +121,31 @@ final class AppModel: ObservableObject {
             return
         }
         let recent = lastAutoRepair.map { Date().timeIntervalSince($0) < 300 } ?? false
-        guard canRepair, !recent else {
+        guard let id = DisplayRelink.display(forAudioUID: uid), DisplayRelink.isAvailable(for: id), !recent else {
             hud.show(icon: "exclamationmark.triangle.fill", text: "显示器没有声音，请插拔视频线", on: screen)
             return
         }
         lastAutoRepair = Date()
         hud.show(icon: "wrench.and.screwdriver.fill", text: "正在恢复声音，屏幕会黑一下", on: screen)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in repairAudio() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in relink(id, uid: uid) }
     }
 
+    /// 先重启音频链路，不影响画面；不行再切换刷新率，屏幕会黑一两秒。
     func repairAudio() {
         let uid = audio.deviceUID
         guard !isRepairing, let id = DisplayRelink.display(forAudioUID: uid) else { return }
+        isRepairing = true
+        audioController.repairLink { [self] ok in
+            isRepairing = false
+            if !ok, DisplayRelink.isAvailable(for: id) { return relink(id, uid: uid) }
+            hud.show(icon: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                     text: ok ? "声音已恢复" : "未恢复，请重新插拔视频线",
+                     on: NSScreen.screens.first { $0.displayID == id })
+        }
+    }
+
+    private func relink(_ id: CGDirectDisplayID, uid: String) {
+        guard !isRepairing else { return }
         isRepairing = true
         audioController.park { [self] in
             DisplayRelink.run(id) { [self] restored in
