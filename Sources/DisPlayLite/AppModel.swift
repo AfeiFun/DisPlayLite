@@ -6,7 +6,8 @@ final class AppModel: ObservableObject {
     static let shared = AppModel()
 
     @Published private(set) var audio = AudioState()
-    @Published private(set) var displays: [ExternalDisplay] = []
+    @Published private(set) var displays: [Display] = []
+    @Published private(set) var outputs: [AudioOutput] = []
     @Published private(set) var keysEnabled = false
     @Published private(set) var isRepairing = false
     @Published var autoRepair = UserDefaults.standard.object(forKey: "autoRepair") as? Bool ?? true {
@@ -24,6 +25,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         audioController.onChange = { [weak self] in self?.audio = $0 }
+        audioController.onOutputs = { [weak self] in self?.outputs = $0 }
         audioController.onStuck = { [weak self] in self?.autoRepairIfAllowed(uid: $0) }
         brightnessController.onChange = { [weak self] in self?.displays = $0 }
         keys.handler = { [weak self] in self?.handle($0, isDown: $1, isRepeat: $2, fine: $3) ?? false }
@@ -37,7 +39,10 @@ final class AppModel: ObservableObject {
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.brightnessController.scan(after: 2) }
+        ) { [weak self] _ in
+            self?.brightnessController.scan(after: 2)
+            self?.audioController.retryIfFailed()
+        }
         // 菜单内容的 onAppear 只在第一次打开时触发，所以改用窗口通知。HUD 不会成为 key 窗口。
         NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
@@ -60,6 +65,15 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: 调节
+
+    func selectOutput(_ uid: String) { audioController.select(outputUID: uid) }
+
+    /// 显示器的声音设备名常与显示器名不同（如 Type_C），统一用显示器名。
+    func name(of output: AudioOutput) -> String {
+        guard let id = DisplayRelink.display(forAudioUID: output.uid),
+              let display = displays.first(where: { $0.id == id }) else { return output.name }
+        return display.name
+    }
 
     func setVolume(_ value: Float) {
         audio.volume = min(max(value, 0), 1)
@@ -97,8 +111,12 @@ final class AppModel: ObservableObject {
 
     /// 屏幕会黑一两秒，所以限制频率：每次故障只试一次，且两次之间至少隔 5 分钟。
     private func autoRepairIfAllowed(uid: String) {
-        guard autoRepair, !isRepairing, audio.deviceUID == uid else { return }
+        guard !isRepairing, audio.deviceUID == uid else { return }
         let screen = NSScreen.screens.first { $0.displayID == DisplayRelink.display(forAudioUID: uid) }
+        if !autoRepair, canRepair {
+            hud.show(icon: "exclamationmark.triangle.fill", text: "显示器没有声音，可在菜单里修复", on: screen)
+            return
+        }
         let recent = lastAutoRepair.map { Date().timeIntervalSince($0) < 300 } ?? false
         guard canRepair, !recent else {
             hud.show(icon: "exclamationmark.triangle.fill", text: "显示器没有声音，请插拔视频线", on: screen)
@@ -198,8 +216,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 调鼠标所在的显示器；鼠标在内置屏幕上时交还给系统。
-    private var brightnessTarget: ExternalDisplay? {
+    private var brightnessTarget: Display? {
         guard let id = screenUnderMouse?.displayID else { return nil }
-        return displays.first { $0.id == id && $0.link == .ready }
+        return displays.first { $0.id == id && !$0.isBuiltin && $0.link == .ready }
     }
 }

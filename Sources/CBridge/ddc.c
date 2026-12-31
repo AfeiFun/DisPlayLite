@@ -24,15 +24,18 @@ static bool is_external_proxy(io_service_t entry) {
     return external;
 }
 
-/// 显示器在 IORegistry 里的路径，用来区分多台外接显示器。
-static bool display_path(CGDirectDisplayID display, char *out, size_t size) {
+CFDictionaryRef dl_display_info(CGDirectDisplayID display) {
     static InfoDictFn fn;
     if (!fn) {
         void *lib = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY);
         if (lib) fn = (InfoDictFn)dlsym(lib, "CoreDisplay_DisplayCreateInfoDictionary");
     }
-    if (!fn) return false;
-    CFDictionaryRef info = fn(display);
+    return fn ? fn(display) : NULL;
+}
+
+/// 显示器在 IORegistry 里的路径，用来区分多台外接显示器。
+static bool display_path(CGDirectDisplayID display, char *out, size_t size) {
+    CFDictionaryRef info = dl_display_info(display);
     if (!info) return false;
     CFStringRef path = CFDictionaryGetValue(info, CFSTR("IODisplayLocation"));
     bool ok = path && CFGetTypeID(path) == CFStringGetTypeID()

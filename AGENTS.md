@@ -21,6 +21,9 @@
 - `gain.c` 的回调在实时线程上执行，不能加锁、分配内存或调用 Swift
 - 亮度（`BrightnessController.swift`、`ddc.c`）：用 IOKit 未公开的 `IOAVService` 接口，因此不能上架 Mac App Store
 - 显示器刚接上或唤醒时可能不回应 DDC。已连接的显示器必须始终留在列表里并自动重试，不能因为一次读取失败就移除
+- 内置屏幕的亮度走私有框架 DisplayServices（`system_brightness.c`），亮度键仍交给系统
+- 显示器列表取自 `CGGetOnlineDisplayList`，不用 `NSScreen`，后者在镜像显示时只有一台
+- 切换输出设备（`AudioController.select`）不能放进内部队列，声音通道卡住时队列会堵住约 10 秒
 - 配对显示器与 DDC 通道按控制器名字（`dispextN`）精确匹配，通道没就绪时返回空，不能拿别的显示器的通道顶替
 - `MenuBarExtra` 窗口样式下，内容的 `onAppear` 只在第一次打开时触发，每次打开要做的事放在 `NSWindow.didBecomeKeyNotification` 里
 - 按键（`MediaKeys.swift`）：需要“辅助功能”权限。不需要接管的按键一律放行给系统

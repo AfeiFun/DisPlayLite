@@ -24,6 +24,8 @@ struct AudioState: Equatable {
 final class AudioController {
     /// 状态变化回调，在主线程触发。
     var onChange: ((AudioState) -> Void)?
+    /// 可选的输出设备变化时触发，在主线程。
+    var onOutputs: (([AudioOutput]) -> Void)?
     /// 确认某台设备的声音通道卡住时触发，每次故障只触发一次，在主线程。参数是设备 UID。
     var onStuck: ((String) -> Void)?
 
@@ -35,6 +37,8 @@ final class AudioController {
 
     private var defaultListener: HALListener?
     private var processListener: HALListener?
+    private var devicesListener: HALListener?
+    private var outputs: [AudioOutput] = []
     private var deviceListeners: [HALListener] = []
     private var outputListeners: [AudioObjectID: HALListener] = [:]
 
@@ -58,6 +62,10 @@ final class AudioController {
             processListener = HALListener(
                 HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList), on: queue
             ) { [weak self] in self?.updateActivity() }
+            devicesListener = HALListener(
+                HAL.system, HAL.address(kAudioHardwarePropertyDevices), on: queue
+            ) { [weak self] in self?.updateOutputs() }
+            updateOutputs()
             reload(force: true)
 
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -83,7 +91,28 @@ final class AudioController {
         queue.asyncAfter(deadline: .now() + 2) { [self] in reload(force: true) }
     }
 
-    /// 处于失败状态时立即重试，打开菜单时调用。
+    private func updateOutputs() {
+        let current = HAL.outputs
+        guard current != outputs else { return }
+        outputs = current
+        log.notice("声音输出设备：\(current.map(\.name).joined(separator: "、"), privacy: .public)")
+        DispatchQueue.main.async { [self] in onOutputs?(current) }
+    }
+
+    /// 切换声音输出。不走内部队列：声音通道卡住时队列会堵住约 10 秒，换设备正是为了绕开它。
+    func select(outputUID: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let target = HAL.device(uid: outputUID) else { return }
+            let previous = HAL.defaultOutput
+            HAL.set(HAL.system, HAL.defaultOutputAddress, target)
+            // 提示音原本跟着默认输出时，一起换过去。
+            if HAL.get(HAL.system, HAL.systemOutput, AudioObjectID(0)) == previous {
+                HAL.set(HAL.system, HAL.systemOutput, target)
+            }
+        }
+    }
+
+    /// 处于失败状态时立即重试，打开菜单或插拔显示器时调用。
     func retryIfFailed() {
         queue.async { [self] in
             guard case .failed = state.mode else { return }
@@ -226,6 +255,7 @@ final class AudioController {
         guard current != 0, !currentUID.isEmpty else { return }
         state.deviceUID = currentUID
         state.deviceName = HAL.string(current, kAudioObjectPropertyName) ?? "未知设备"
+        log.notice("声音输出：\(self.state.deviceName, privacy: .public)")
 
         if HAL.isSettable(current, HAL.volume) {
             state.mode = .native

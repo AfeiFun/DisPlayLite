@@ -67,6 +67,21 @@ enum HAL {
         }
     }
 
+    /// 能选作默认输出的设备。聚合设备不能软件调音，虚拟设备与显示器无关，都不列出。
+    static var outputs: [AudioOutput] {
+        let excluded = [kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate, kAudioDeviceTransportTypeVirtual]
+        let selectable = address(kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioDevicePropertyScopeOutput)
+        return objects(system, kAudioHardwarePropertyDevices).compactMap { id in
+            guard get(id, selectable, UInt32(0)) == 1,
+                  get(id, address(kAudioDevicePropertyIsHidden), UInt32(0)) != 1,
+                  let transport = get(id, address(kAudioDevicePropertyTransportType), UInt32(0)),
+                  !excluded.contains(transport),
+                  let uid = string(id, kAudioDevicePropertyDeviceUID)
+            else { return nil }
+            return AudioOutput(uid: uid, name: string(id, kAudioObjectPropertyName) ?? "未知设备")
+        }
+    }
+
     static var defaultOutput: AudioObjectID? {
         let id = get(system, defaultOutputAddress, AudioObjectID(0))
         return id == 0 ? nil : id
@@ -97,6 +112,12 @@ enum HAL {
     static let volume = address(
         kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput)
     static let mute = address(kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput)
+}
+
+struct AudioOutput: Identifiable, Equatable {
+    let uid: String
+    let name: String
+    var id: String { uid }
 }
 
 /// 属性监听，释放时自动注销。

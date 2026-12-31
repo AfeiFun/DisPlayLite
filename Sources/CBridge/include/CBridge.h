@@ -33,6 +33,9 @@ OSStatus dl_gain_ioproc(AudioObjectID device,
 
 // MARK: DDC/CI（仅 Apple 芯片）
 
+/// 系统记录的显示器信息，含名称、是否虚拟显示器等；取不到返回 NULL。
+CFDictionaryRef _Nullable dl_display_info(CGDirectDisplayID display) CF_RETURNS_RETAINED;
+
 /// 找到显示器对应的 I2C 通道；没有则返回 NULL。
 CFTypeRef _Nullable dl_ddc_open(CGDirectDisplayID display) CF_RETURNS_RETAINED;
 typedef enum {
@@ -44,6 +47,11 @@ typedef enum {
 /// 读取 VCP 功能。
 DLDDCResult dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *max);
 bool dl_ddc_write(CFTypeRef service, uint8_t code, uint16_t value);
+
+// MARK: 系统亮度（内置屏幕）
+
+bool dl_system_brightness_get(CGDirectDisplayID display, float *value);
+bool dl_system_brightness_set(CGDirectDisplayID display, float value);
 
 CF_ASSUME_NONNULL_END
 

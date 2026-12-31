@@ -2,7 +2,7 @@ import AppKit
 import CBridge
 import os
 
-struct ExternalDisplay: Identifiable, Equatable {
+struct Display: Identifiable, Equatable {
     enum Link: Equatable {
         case connecting   // 还没读到亮度，正在重试
         case ready
@@ -12,21 +12,22 @@ struct ExternalDisplay: Identifiable, Equatable {
 
     let id: CGDirectDisplayID
     let name: String
+    let isBuiltin: Bool
     var brightness: Float = 0 // 0...1，仅 ready 时有意义
     var link: Link = .connecting
 }
 
-/// 通过 DDC/CI 调外接显示器亮度。通信很慢，全部放在后台队列。
+/// 调节所有显示器的亮度：外接的走 DDC/CI，内置屏幕走系统接口。通信很慢，全部放在后台队列。
 ///
 /// 显示器刚接上或唤醒时，往往要过一会儿才回应 DDC。所以已连接的显示器始终保留在列表里，
 /// 读不到亮度就继续重试，不能当作没有这台显示器。
 final class BrightnessController {
     /// 在主线程触发。
-    var onChange: (([ExternalDisplay]) -> Void)?
+    var onChange: (([Display]) -> Void)?
 
-    private struct Channel {
-        let service: CFTypeRef
-        let max: UInt16
+    private enum Channel {
+        case ddc(CFTypeRef, max: UInt16)
+        case system
     }
 
     private struct Reading {
@@ -42,7 +43,7 @@ final class BrightnessController {
     private var channels: [CGDirectDisplayID: Channel] = [:] // 只在 queue 上访问
 
     // 以下只在主线程访问
-    private var displays: [ExternalDisplay] = []
+    private var displays: [Display] = []
     private var pending: DispatchWorkItem?
     private var generation = 0
     private var attempts = 0
@@ -52,7 +53,7 @@ final class BrightnessController {
     private let lock = NSLock()
     private var targets: [CGDirectDisplayID: Float] = [:]    // 由 lock 保护
 
-    /// 重新读取所有外接显示器。主线程调用。
+    /// 重新读取所有显示器。主线程调用。
     func scan(after delay: TimeInterval = 0) {
         attempts = 0
         refreshList()
@@ -62,9 +63,9 @@ final class BrightnessController {
     /// 按当前连接的显示器更新列表，已知的亮度和状态保留。
     private func refreshList() {
         let known = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, $0) })
-        let current = NSScreen.screens.compactMap { screen -> ExternalDisplay? in
-            guard let id = screen.displayID, CGDisplayIsBuiltin(id) == 0 else { return nil }
-            var display = ExternalDisplay(id: id, name: screen.localizedName)
+        let current = Self.connected().map { found -> Display in
+            var display = found
+            let id = found.id
             if let old = known[id] {
                 display.brightness = old.brightness
                 display.link = old.link
@@ -72,7 +73,7 @@ final class BrightnessController {
             return display
         }
         if current.map(\.id) != displays.map(\.id) {
-            log.notice("外接显示器：\(current.map { "\($0.name)(\($0.id))" }.joined(separator: "、"), privacy: .public)")
+            log.notice("显示器：\(current.map { "\($0.name)(\($0.id))" }.joined(separator: "、"), privacy: .public)")
         }
         let ids = Set(current.map(\.id))
         misses = misses.filter { ids.contains($0.key) }
@@ -80,7 +81,25 @@ final class BrightnessController {
         update(current)
     }
 
-    private func update(_ list: [ExternalDisplay]) {
+    /// 从系统的在线列表取，而不是 NSScreen：镜像显示时，后者只包含其中一台。
+    private static func connected() -> [Display] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+        let screens = NSScreen.screens
+        return ids.prefix(Int(count)).compactMap { id in
+            let info = dl_display_info(id) as? [String: Any] ?? [:]
+            // 隔空播放、屏幕共享等虚拟显示器没有背光可调。
+            for key in ["kCGDisplayIsVirtualDevice", "kCGDisplayIsAirPlay"]
+            where (info[key] as? NSNumber)?.boolValue == true { return nil }
+            let names = info["DisplayProductName"] as? [String: String] ?? [:]
+            let name = screens.first { $0.displayID == id }?.localizedName
+                ?? names["zh_CN"] ?? names["en_US"] ?? names.values.first ?? "显示器"
+            return Display(id: id, name: name, isBuiltin: CGDisplayIsBuiltin(id) != 0)
+        }
+    }
+
+    private func update(_ list: [Display]) {
         guard list != displays else { return }
         displays = list
         onChange?(list)
@@ -110,11 +129,17 @@ final class BrightnessController {
     }
 
     private func read(_ id: CGDirectDisplayID) -> Reading {
+        if CGDisplayIsBuiltin(id) != 0 {
+            var value: Float = 0
+            guard dl_system_brightness_get(id, &value) else { return Reading(result: DLDDCNoReply) }
+            channels[id] = .system
+            return Reading(result: DLDDCOK, brightness: min(max(value, 0), 1))
+        }
         guard let service = dl_ddc_open(id) else { return Reading(result: DLDDCNoReply) }
         var current: UInt16 = 0, max: UInt16 = 0
         let result = dl_ddc_read(service, Self.brightnessCode, &current, &max)
         guard result == DLDDCOK else { return Reading(result: result) }
-        channels[id] = Channel(service: service, max: max)
+        channels[id] = .ddc(service, max: max)
         return Reading(result: result, brightness: min(Float(current) / Float(max), 1))
     }
 
@@ -149,7 +174,7 @@ final class BrightnessController {
         }
     }
 
-    private func needsRetry(_ display: ExternalDisplay) -> Bool {
+    private func needsRetry(_ display: Display) -> Bool {
         display.link == .connecting || display.link == .unresponsive || misses[display.id] != nil
     }
 
@@ -167,14 +192,19 @@ final class BrightnessController {
             let latest = targets.removeValue(forKey: id)
             lock.unlock()
             guard let latest, let channel = channels[id] else { return }
-            let raw = UInt16((latest * Float(channel.max)).rounded())
-            _ = dl_ddc_write(channel.service, Self.brightnessCode, raw)
-            confirm(raw, on: channel, for: id)
+            switch channel {
+            case .system:
+                _ = dl_system_brightness_set(id, latest)
+            case .ddc(let service, let max):
+                let raw = UInt16((latest * Float(max)).rounded())
+                _ = dl_ddc_write(service, Self.brightnessCode, raw)
+                confirm(raw, on: service, for: id)
+            }
         }
     }
 
     /// 显示器偶尔会漏掉间隔太近的指令，但写入接口仍返回成功，所以停手后要读回核对。
-    private func confirm(_ raw: UInt16, on channel: Channel, for id: CGDirectDisplayID) {
+    private func confirm(_ raw: UInt16, on service: CFTypeRef, for id: CGDirectDisplayID) {
         for _ in 0..<3 {
             usleep(80_000)
             lock.lock()
@@ -183,8 +213,8 @@ final class BrightnessController {
             guard !superseded else { return } // 还有更新的值在排队，由它负责核对
 
             var current: UInt16 = 0, max: UInt16 = 0
-            if dl_ddc_read(channel.service, Self.brightnessCode, &current, &max) == DLDDCOK, current == raw { return }
-            _ = dl_ddc_write(channel.service, Self.brightnessCode, raw)
+            if dl_ddc_read(service, Self.brightnessCode, &current, &max) == DLDDCOK, current == raw { return }
+            _ = dl_ddc_write(service, Self.brightnessCode, raw)
         }
     }
 }
