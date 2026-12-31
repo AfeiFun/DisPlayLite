@@ -35,8 +35,14 @@ OSStatus dl_gain_ioproc(AudioObjectID device,
 
 /// 找到显示器对应的 I2C 通道；没有则返回 NULL。
 CFTypeRef _Nullable dl_ddc_open(CGDirectDisplayID display) CF_RETURNS_RETAINED;
-/// 读取 VCP 功能。显示器不支持或通信失败时返回 false。
-bool dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *max);
+typedef enum {
+    DLDDCNoReply,     // 没有回应，可能还没就绪，值得重试
+    DLDDCOK,
+    DLDDCUnsupported, // 显示器明确表示不支持
+} DLDDCResult;
+
+/// 读取 VCP 功能。
+DLDDCResult dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *max);
 bool dl_ddc_write(CFTypeRef service, uint8_t code, uint16_t value);
 
 CF_ASSUME_NONNULL_END

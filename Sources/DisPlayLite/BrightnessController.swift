@@ -1,13 +1,25 @@
 import AppKit
 import CBridge
+import os
 
 struct ExternalDisplay: Identifiable, Equatable {
+    enum Link: Equatable {
+        case connecting   // 还没读到亮度，正在重试
+        case ready
+        case unresponsive // 试了多次仍没有回应，重试间隔已拉长
+        case unsupported
+    }
+
     let id: CGDirectDisplayID
     let name: String
-    var brightness: Float // 0...1
+    var brightness: Float = 0 // 0...1，仅 ready 时有意义
+    var link: Link = .connecting
 }
 
 /// 通过 DDC/CI 调外接显示器亮度。通信很慢，全部放在后台队列。
+///
+/// 显示器刚接上或唤醒时，往往要过一会儿才回应 DDC。所以已连接的显示器始终保留在列表里，
+/// 读不到亮度就继续重试，不能当作没有这台显示器。
 final class BrightnessController {
     /// 在主线程触发。
     var onChange: (([ExternalDisplay]) -> Void)?
@@ -17,40 +29,135 @@ final class BrightnessController {
         let max: UInt16
     }
 
+    private struct Reading {
+        let result: DLDDCResult
+        var brightness: Float = 0
+    }
+
     private static let brightnessCode: UInt8 = 0x10
+    private static let retryDelays: [TimeInterval] = [1, 1, 2, 3, 5, 10, 20, 30] // 之后每分钟一次
+    private static let maxAttempts = 20 // 打开菜单、唤醒或插拔都会重新计数
     private let queue = DispatchQueue(label: "displaylite.ddc", qos: .userInitiated)
+    private let log = Logger(subsystem: "com.fly.displaylite", category: "ddc")
     private var channels: [CGDirectDisplayID: Channel] = [:] // 只在 queue 上访问
-    private var pendingScan: DispatchWorkItem?               // 只在主线程访问
+
+    // 以下只在主线程访问
+    private var displays: [ExternalDisplay] = []
+    private var pending: DispatchWorkItem?
+    private var generation = 0
+    private var attempts = 0
+    private var misses: [CGDirectDisplayID: Int] = [:]
+    private var edits: [CGDirectDisplayID: Date] = [:]
 
     private let lock = NSLock()
     private var targets: [CGDirectDisplayID: Float] = [:]    // 由 lock 保护
 
-    /// 显示器刚接上或唤醒时还不能响应 DDC，需要延迟再扫描。主线程调用。
+    /// 重新读取所有外接显示器。主线程调用。
     func scan(after delay: TimeInterval = 0) {
-        pendingScan?.cancel()
-        let screens = NSScreen.screens.compactMap { screen -> (CGDirectDisplayID, String)? in
+        attempts = 0
+        refreshList()
+        schedule(after: delay, all: true)
+    }
+
+    /// 按当前连接的显示器更新列表，已知的亮度和状态保留。
+    private func refreshList() {
+        let known = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, $0) })
+        let current = NSScreen.screens.compactMap { screen -> ExternalDisplay? in
             guard let id = screen.displayID, CGDisplayIsBuiltin(id) == 0 else { return nil }
-            return (id, screen.localizedName)
-        }
-        let work = DispatchWorkItem { [self] in
-            var found: [ExternalDisplay] = []
-            var channels: [CGDirectDisplayID: Channel] = [:]
-            for (id, name) in screens {
-                guard let service = dl_ddc_open(id) else { continue }
-                var current: UInt16 = 0, max: UInt16 = 0
-                guard dl_ddc_read(service, Self.brightnessCode, &current, &max) else { continue }
-                channels[id] = Channel(service: service, max: max)
-                found.append(ExternalDisplay(id: id, name: name, brightness: Float(current) / Float(max)))
+            var display = ExternalDisplay(id: id, name: screen.localizedName)
+            if let old = known[id] {
+                display.brightness = old.brightness
+                display.link = old.link
             }
-            self.channels = channels
-            DispatchQueue.main.async { [self] in onChange?(found) }
+            return display
         }
-        pendingScan = work
-        queue.asyncAfter(deadline: .now() + delay, execute: work)
+        if current.map(\.id) != displays.map(\.id) {
+            log.notice("外接显示器：\(current.map { "\($0.name)(\($0.id))" }.joined(separator: "、"), privacy: .public)")
+        }
+        let ids = Set(current.map(\.id))
+        misses = misses.filter { ids.contains($0.key) }
+        edits = edits.filter { ids.contains($0.key) }
+        update(current)
+    }
+
+    private func update(_ list: [ExternalDisplay]) {
+        guard list != displays else { return }
+        displays = list
+        onChange?(list)
+    }
+
+    private func schedule(after delay: TimeInterval, all: Bool) {
+        pending?.cancel()
+        generation += 1
+        let current = generation
+        let work = DispatchWorkItem { [self] in
+            refreshList() // 延迟期间可能又有变化
+            // 重试时只问没读到的，不去动已经正常的显示器。
+            let ids = displays.filter { all || needsRetry($0) }.map(\.id)
+            let connected = Set(displays.map(\.id))
+            let started = Date()
+            queue.async { [self] in
+                channels = channels.filter { connected.contains($0.key) }
+                let readings = ids.map { ($0, read($0)) }
+                DispatchQueue.main.async { [self] in
+                    guard current == generation else { return } // 已经有更新的扫描
+                    finish(readings, started: started)
+                }
+            }
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func read(_ id: CGDirectDisplayID) -> Reading {
+        guard let service = dl_ddc_open(id) else { return Reading(result: DLDDCNoReply) }
+        var current: UInt16 = 0, max: UInt16 = 0
+        let result = dl_ddc_read(service, Self.brightnessCode, &current, &max)
+        guard result == DLDDCOK else { return Reading(result: result) }
+        channels[id] = Channel(service: service, max: max)
+        return Reading(result: result, brightness: min(Float(current) / Float(max), 1))
+    }
+
+    private func finish(_ readings: [(CGDirectDisplayID, Reading)], started: Date) {
+        attempts += 1
+        var list = displays
+        for (id, reading) in readings {
+            guard let index = list.firstIndex(where: { $0.id == id }) else { continue }
+            let before = list[index].link
+            switch reading.result {
+            case DLDDCOK:
+                misses[id] = nil
+                list[index].link = .ready
+                // 读取期间用户又调过，以用户的为准。
+                if (edits[id] ?? .distantPast) < started { list[index].brightness = reading.brightness }
+            case DLDDCUnsupported:
+                misses[id] = nil
+                list[index].link = .unsupported
+            default:
+                let count = misses[id, default: 0] + 1
+                misses[id] = count
+                // 原本正常的偶尔漏一次回应，不急着改状态。
+                if before != .ready || count >= 3 { list[index].link = count >= 6 ? .unresponsive : .connecting }
+            }
+            if list[index].link != before {
+                log.notice("\(list[index].name, privacy: .public)(\(id)) 亮度通道：\(String(describing: list[index].link), privacy: .public)")
+            }
+        }
+        update(list)
+        if displays.contains(where: needsRetry), attempts < Self.maxAttempts {
+            schedule(after: attempts <= Self.retryDelays.count ? Self.retryDelays[attempts - 1] : 60, all: false)
+        }
+    }
+
+    private func needsRetry(_ display: ExternalDisplay) -> Bool {
+        display.link == .connecting || display.link == .unresponsive || misses[display.id] != nil
     }
 
     /// 拖动滑块时请求很密，只发送最新的值，中间的跳过。
+    /// 主线程调用。
     func set(_ value: Float, for id: CGDirectDisplayID) {
+        edits[id] = Date()
+        if let index = displays.firstIndex(where: { $0.id == id }) { displays[index].brightness = value }
         lock.lock()
         let queued = targets.updateValue(value, forKey: id) != nil
         lock.unlock()
@@ -76,7 +183,7 @@ final class BrightnessController {
             guard !superseded else { return } // 还有更新的值在排队，由它负责核对
 
             var current: UInt16 = 0, max: UInt16 = 0
-            if dl_ddc_read(channel.service, Self.brightnessCode, &current, &max), current == raw { return }
+            if dl_ddc_read(channel.service, Self.brightnessCode, &current, &max) == DLDDCOK, current == raw { return }
             _ = dl_ddc_write(channel.service, Self.brightnessCode, raw)
         }
     }

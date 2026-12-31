@@ -25,14 +25,18 @@ struct MenuView: View {
             volume
             if model.canRepair || model.isRepairing { repair }
             ForEach(model.displays) { display in
-                SliderRow(
-                    title: "亮度", detail: display.name, icon: "sun.max.fill",
-                    value: Binding(
-                        get: { display.brightness },
-                        set: { model.setBrightness($0, for: display.id) }))
+                if display.link == .ready {
+                    SliderRow(
+                        title: "亮度", detail: display.name, icon: "sun.max.fill",
+                        value: Binding(
+                            get: { display.brightness },
+                            set: { model.setBrightness($0, for: display.id) }))
+                } else {
+                    BrightnessStatus(display: display)
+                }
             }
             if model.displays.isEmpty {
-                Text("没有可调亮度的外接显示器").font(.caption).foregroundStyle(.secondary)
+                Text("没有连接外接显示器").font(.caption).foregroundStyle(.secondary)
             }
             if !model.keysEnabled {
                 Notice(text: "开启“辅助功能”后才能用键盘按键调节", action: model.grantKeys)
@@ -50,7 +54,6 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 280)
-        .onAppear { model.menuOpened() }
     }
 
     private var repair: some View {
@@ -107,6 +110,30 @@ private struct SliderRow: View {
                     .accessibilityLabel(iconAction == nil ? title : "静音")
                 Slider(value: $value, in: 0...1).accessibilityLabel(title)
             }
+        }
+    }
+}
+
+/// 亮度暂时调不了时仍显示这台显示器，并说明原因。
+private struct BrightnessStatus: View {
+    let display: ExternalDisplay
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("亮度").fontWeight(.medium)
+                Text(display.name).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .font(.system(size: 12))
+            Text(reason).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var reason: String {
+        switch display.link {
+        case .unsupported: "这台显示器不支持从电脑调亮度"
+        case .unresponsive: "显示器没有回应，仍在自动重试"
+        case .connecting, .ready: "正在连接亮度控制…"
         }
     }
 }

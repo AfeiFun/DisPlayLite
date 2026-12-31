@@ -2,6 +2,7 @@
 
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -40,17 +41,27 @@ static bool display_path(CGDirectDisplayID display, char *out, size_t size) {
     return ok;
 }
 
+/// 从显示器路径里取出显示控制器的名字，如 ".../dispext1@14000000/..." 得到 "/dispext1:"。
+/// 外部通道的路径里带有同样的名字（".../dispext1:dcpav-service-epic:0/..."），可以精确配对。
+static bool controller_tag(const char *path, char *out, size_t size) {
+    const char *start = strstr(path, "/disp");
+    const char *end = start ? strchr(start, '@') : NULL;
+    if (!end) return false;
+    return snprintf(out, size, "%.*s:", (int)(end - start), start) < (int)size;
+}
+
 CFTypeRef dl_ddc_open(CGDirectDisplayID display) {
-    char wanted[2048] = {0};
+    char wanted[2048] = {0}, tag[64] = {0};
     const bool hasPath = display_path(display, wanted, sizeof wanted);
+    const bool hasTag = hasPath && controller_tag(wanted, tag, sizeof tag);
 
     io_iterator_t it = 0;
     if (IORegistryEntryCreateIterator(IORegistryGetRootEntry(kIOMainPortDefault), kIOServicePlane,
                                       kIORegistryIterateRecursively, &it) != KERN_SUCCESS) return NULL;
 
-    CFTypeRef matched = NULL, only = NULL;
+    CFTypeRef exact = NULL, matched = NULL, only = NULL;
     int externals = 0;
-    bool passed = false;
+    bool passed = false, tagged = false;
     io_service_t entry;
     while ((entry = IOIteratorNext(it))) {
         if (hasPath && !passed) {
@@ -60,7 +71,12 @@ CFTypeRef dl_ddc_open(CGDirectDisplayID display) {
         }
         if (is_external_proxy(entry)) {
             externals++;
-            // 显示控制器之后遇到的第一个外部通道就是它的。
+            io_string_t path = {0};
+            if (hasTag && IORegistryEntryGetPath(entry, kIOServicePlane, path) == KERN_SUCCESS) {
+                if (strstr(path, ":dcpav-service")) tagged = true;
+                if (!exact && strstr(path, tag)) exact = IOAVServiceCreateWithService(kCFAllocatorDefault, entry);
+            }
+            // 路径里没有名字时退回按顺序配对：显示控制器之后遇到的第一个外部通道。
             if (passed && !matched) matched = IOAVServiceCreateWithService(kCFAllocatorDefault, entry);
             else if (!only) only = IOAVServiceCreateWithService(kCFAllocatorDefault, entry);
         }
@@ -68,6 +84,12 @@ CFTypeRef dl_ddc_open(CGDirectDisplayID display) {
     }
     IOObjectRelease(it);
 
+    // 有名字却对不上，说明这台显示器的通道还没就绪，不能拿别的显示器的通道顶替。
+    if (exact || tagged) {
+        if (matched) CFRelease(matched);
+        if (only) CFRelease(only);
+        return exact;
+    }
     if (matched) {
         if (only) CFRelease(only);
         return matched;
@@ -78,7 +100,7 @@ CFTypeRef dl_ddc_open(CGDirectDisplayID display) {
     return NULL;
 }
 
-bool dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *max) {
+DLDDCResult dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *max) {
     for (int t = 0; t < kTries; t++) {
         uint8_t req[4] = {0x82, 0x01, code, 0};
         req[3] = 0x6E ^ kHost ^ req[0] ^ req[1] ^ req[2];
@@ -89,16 +111,16 @@ bool dl_ddc_read(CFTypeRef service, uint8_t code, uint16_t *current, uint16_t *m
                 uint8_t sum = 0x50;
                 for (int i = 0; i < 10; i++) sum ^= rep[i];
                 if (sum == rep[10] && rep[2] == 0x02 && rep[4] == code) {
-                    if (rep[3] != 0) return false; // 显示器明确表示不支持
+                    if (rep[3] != 0) return DLDDCUnsupported;
                     *max = (uint16_t)(rep[6] << 8 | rep[7]);
                     *current = (uint16_t)(rep[8] << 8 | rep[9]);
-                    return *max > 0;
+                    return *max > 0 ? DLDDCOK : DLDDCUnsupported;
                 }
             }
         }
         usleep(40000);
     }
-    return false;
+    return DLDDCNoReply;
 }
 
 bool dl_ddc_write(CFTypeRef service, uint8_t code, uint16_t value) {

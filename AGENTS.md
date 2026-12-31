@@ -20,4 +20,7 @@
 - 判断是否有进程在播放：`kAudioProcessPropertyIsRunningOutput` 只能读取，macOS 27 实测从不发通知；要监听进程的 `IsRunning` 和设备的 `DeviceIsRunningSomewhere`，并定时核对。漏掉一次开始播放就是完全没有声音，且不会有任何报错
 - `gain.c` 的回调在实时线程上执行，不能加锁、分配内存或调用 Swift
 - 亮度（`BrightnessController.swift`、`ddc.c`）：用 IOKit 未公开的 `IOAVService` 接口，因此不能上架 Mac App Store
+- 显示器刚接上或唤醒时可能不回应 DDC。已连接的显示器必须始终留在列表里并自动重试，不能因为一次读取失败就移除
+- 配对显示器与 DDC 通道按控制器名字（`dispextN`）精确匹配，通道没就绪时返回空，不能拿别的显示器的通道顶替
+- `MenuBarExtra` 窗口样式下，内容的 `onAppear` 只在第一次打开时触发，每次打开要做的事放在 `NSWindow.didBecomeKeyNotification` 里
 - 按键（`MediaKeys.swift`）：需要“辅助功能”权限。不需要接管的按键一律放行给系统

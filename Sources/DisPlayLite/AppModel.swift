@@ -38,6 +38,10 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.brightnessController.scan(after: 2) }
+        // 菜单内容的 onAppear 只在第一次打开时触发，所以改用窗口通知。HUD 不会成为 key 窗口。
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.menuOpened() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -49,7 +53,7 @@ final class AppModel: ObservableObject {
     func stop() { audioController.shutdown() }
 
     /// 打开菜单时重新读取，跟上用显示器自带按键做的调整。
-    func menuOpened() {
+    private func menuOpened() {
         brightnessController.scan()
         audioController.retryIfFailed()
         launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -196,6 +200,6 @@ final class AppModel: ObservableObject {
     /// 调鼠标所在的显示器；鼠标在内置屏幕上时交还给系统。
     private var brightnessTarget: ExternalDisplay? {
         guard let id = screenUnderMouse?.displayID else { return nil }
-        return displays.first { $0.id == id }
+        return displays.first { $0.id == id && $0.link == .ready }
     }
 }
